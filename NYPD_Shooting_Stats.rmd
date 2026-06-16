@@ -1,0 +1,189 @@
+---
+title: NYPD Shooting Statistics Analysis
+output:
+  pdf_document: default
+  html_document: default
+date: "2026-05-07"
+---
+
+## Setting up our data
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(tinytex)
+library(lubridate)
+```
+
+### Importing data from data.gov
+```{r}
+imported <- "https://data.cityofnewyork.us/api/views/833y-fsy8/rows.csv?accessType=DOWNLOAD"
+nydata <- read_csv(imported)
+```
+
+### Removing irrelevant / redundant columns 
+```{r}
+nydata <- nydata %>%
+  mutate(OCCUR_DATE = mdy(OCCUR_DATE),
+         OCCUR_TIME = as.character(OCCUR_TIME)) %>%
+  rename(Date = OCCUR_DATE,
+         Murder = STATISTICAL_MURDER_FLAG) %>%
+  select(-c(INCIDENT_KEY, X_COORD_CD, Y_COORD_CD, Longitude, JURISDICTION_CODE, Latitude, LOC_OF_OCCUR_DESC, LOC_CLASSFCTN_DESC))
+summary(nydata)
+```
+
+### Checking for data with issues
+```{r}
+nydata %>% filter(is.na(Date))
+```
+All good - There are no records without a date
+
+
+#### **Checking perp data**
+```{r}
+nydata %>% count(PERP_AGE_GROUP)
+nydata %>% count(PERP_SEX)
+nydata %>% count(PERP_RACE)
+```
+There are quite a few inconsistencies with the data here. Especially when we consider that the summary said that there wasn't a blank entry across these 3. Many entries are effectively 'unknown' but are either left blank, labeled 'null', or U. Checking the data, there are cases labeled as 'True' for murder, but they also have a 'null' entry for the perp. With this providing some indication that I am not erroneously labeling suicide statistics incorrectly, I'm going to clean to this up to provide consistency. 
+```{r}
+nydata <- nydata %>%
+  mutate(PERP_AGE_GROUP = case_when(
+    PERP_AGE_GROUP == "(null)" ~ "UNKNOWN",
+    is.na(PERP_AGE_GROUP)  ~ "UNKNOWN",
+    PERP_AGE_GROUP %in% c("1020", "1028", "2021", "224", "940") ~ "UNKNOWN",
+    TRUE ~ PERP_AGE_GROUP
+    ))
+    
+nydata <- nydata %>%
+  mutate(PERP_SEX = case_when(
+    PERP_SEX == "(null)" ~ "UNKNOWN",
+    PERP_SEX == "U" ~ "UNKNOWN",
+    is.na(PERP_SEX)  ~ "UNKNOWN",
+    TRUE ~ PERP_SEX
+  ))
+
+nydata <- nydata %>%
+  mutate(PERP_RACE = case_when(
+    PERP_RACE == "(null)" ~ "UNKNOWN",
+    is.na(PERP_RACE)  ~ "UNKNOWN",
+    TRUE ~ PERP_RACE
+  ))
+```
+
+
+Rechecking
+```{r}
+nydata %>% count(PERP_AGE_GROUP)
+nydata %>% count(PERP_SEX)
+nydata %>% count(PERP_RACE)
+```
+
+
+#### **Now vic data**
+```{r}
+nydata %>% count(VIC_AGE_GROUP)
+nydata %>% count(VIC_SEX)
+nydata %>% count(VIC_RACE)
+```
+Luckily there are far fewer oddities to this data. I am going to standardize the labels and relabel the oddity in VIC_AGE_GROUP
+
+```{r}
+nydata <- nydata %>%
+  mutate(VIC_AGE_GROUP = case_when(
+    VIC_AGE_GROUP == "1022" ~ "UNKNOWN",
+    TRUE ~ VIC_AGE_GROUP
+    ))
+    
+nydata <- nydata %>%
+  mutate(VIC_SEX = case_when(
+    VIC_SEX == "U" ~ "UNKNOWN",
+    TRUE ~ VIC_SEX
+  ))
+```
+
+A final check
+```{r}
+nydata %>% count(VIC_AGE_GROUP)
+nydata %>% count(VIC_SEX)
+nydata %>% count(VIC_RACE)
+```
+
+### Visualizing
+#### Lets look at incidents across the years
+
+```{r, echo = FALSE}
+y2y <- nydata %>%
+  mutate(Year = year(Date)) %>%
+  group_by(Year) %>%
+  summarize(
+    Total_Shootings = n(),
+    Total_Murders = sum(Murder == TRUE),
+    .groups = "drop"
+)
+y2y_long <- y2y %>%
+  pivot_longer(cols = c(Total_Murders, Total_Shootings),
+               names_to = "Type",
+               values_to = "Count")
+
+y2y_long %>%
+  ggplot(aes(x = Year, y = Count, color = Type)) +
+  geom_line() +
+  geom_point() +
+  scale_color_manual(
+    values = c("Total_Shootings" = "orange", 
+               "Total_Murders" = "red"),
+    breaks = c("Total_Shootings", "Total_Murders")
+  ) +
+  labs(
+    title = "Year-to-Year Shootings in New York City",
+    x = "Year",
+    y = "Count",
+    color = "Type"
+  )
+
+```
+
+
+
+#### Now lets look at which boroughs had the most trouble and who the victims primarily were
+```{r, echo = FALSE}
+boro_y2y <- nydata %>%
+  mutate(Year = year(Date)) %>%
+  group_by(Year, BORO) %>%
+  summarize(
+    Total_Shootings = n(),
+    Primary_Victims = names(which.max(table(VIC_RACE))),
+    .groups = "drop"
+) %>%
+  group_by(Year) %>%
+  slice_max(Total_Shootings, n = 1) %>%
+  ungroup()
+
+
+boro_y2y %>%
+  ggplot(aes(x = Year, y = Total_Shootings, fill = BORO)) +
+  geom_col() +
+  geom_text(aes(label = Primary_Victims),
+            position = position_stack(),
+            vjust = -1,
+            size = 2) +
+  labs(
+    title = "Year-to-Year Primary Victims and Boroughs",
+    x = "Year",
+    y = "TotalS Shootings",
+    fill = "Borough"
+  )
+```
+
+Looking at these results, There was a steep downward trend in violence from 2011 - 2019 with even the stats from 2006 to 2011 being a net negative. Conversely, while the murder statistics mirror the same overall trend, they do not show nearly as much variation as the total amount of shootings. 
+
+Unfortunately, when looking at the victim statistics we see, what would normally be something to be of excited interest, consistency, is unfortunately the harbinger of a sad reality.The victims borough and identity seems to be incredibly consistent. Were we to see more variance in borough or victim identity, we could start to infer about trends that incite violence, however looking at a picture of unchanging violence, and barring any circumstances that create an overwhelmingly homogeneous society to skew underlying data, we see a picture of a deeply rooted issue that is far more fundamental that a political or societal trend.
+
+
+### Conclusion
+
+This data on shootings in the city of New York is an incredible resource to analyze one of the most detrimental occurrences in society, violence. We saw in the 1st graph how from the mid 2000s to the late 2010s, there was an overall downward trend in violence, but unfortunately an incredibly large resurgence at the tail end of the 10s. Opposite of the dynamic trend in total amount of violence, those on receiving end were always primarily black and almost always primarily from Brooklyn with the exception of 3 of the last 4 years of data showing the Bronx had more shootings.
+
+On bias:
+I grew up in an incredibly conservative family that I later came to disagree with teh views of. I developed the belief that many of the things that were said to characterize the actions of those less fortunate that committed a mistake in life, whether that be petty theft or all the way to murder, were dehumanizing and things that shouldn't be said if there was any desire to care for fellow man and progress society in a positive direction. Looking at these statistics brought many of those thoughts to the forefront and were a stark reminder of where I come from. I looked at the data precisely with this in mind.
+
